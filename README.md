@@ -65,7 +65,7 @@ This project is built using the following technologies and repositories:
 
 ### Prerequisites
 - Python 3.8+
-- FFmpeg (for video processing)
+- FFmpeg (for video processing) - [Download here](https://ffmpeg.org/download.html)
 - Git
 
 ### Quick Setup

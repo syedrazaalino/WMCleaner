@@ -137,6 +137,12 @@ dmypy.json
 *.rar
 *.7z
 
+# FFmpeg binaries (too large for GitHub)
+ffmpeg/
+ffmpeg.exe
+ffplay.exe
+ffprobe.exe
+
 # OS generated files
 .DS_Store
 .DS_Store?
