@@ -5,6 +5,7 @@ import ffmpeg
 import numpy as np
 from loguru import logger
 from tqdm import tqdm
+import cv2
 
 from sorawm.utils.video_utils import VideoLoader
 from sorawm.watermark_cleaner import WaterMarkCleaner
@@ -75,13 +76,17 @@ class SoraWM:
         ):
             detection_result = self.detector.detect(frame)
             if detection_result["detected"]:
-                frame_and_mask[idx] = {"frame": frame, "bbox": detection_result["bbox"]}
+                frame_and_mask[idx] = {
+                    "frame": frame,
+                    "bbox": detection_result["bbox"],
+                    "conf": detection_result.get("confidence"),
+                }
                 x1, y1, x2, y2 = detection_result["bbox"]
                 bbox_centers.append((int((x1 + x2) / 2), int((y1 + y2) / 2)))
                 bboxes.append((x1, y1, x2, y2))
 
             else:
-                frame_and_mask[idx] = {"frame": frame, "bbox": None}
+                frame_and_mask[idx] = {"frame": frame, "bbox": None, "conf": None}
                 detect_missed.append(idx)
                 bbox_centers.append(None)
                 bboxes.append(None)
@@ -133,14 +138,34 @@ class SoraWM:
             del bbox_centers
             del detect_missed
 
+        def _expand_bbox(bbox, w_img, h_img, margin_ratio=0.03):
+            x1, y1, x2, y2 = bbox
+            bw, bh = x2 - x1, y2 - y1
+            m = int(max(1, round(min(bw, bh) * margin_ratio)))
+            nx1 = max(0, x1 - m)
+            ny1 = max(0, y1 - m)
+            nx2 = min(w_img, x2 + m)
+            ny2 = min(h_img, y2 + m)
+            return nx1, ny1, nx2, ny2
+
+        def _dilate_mask(mask, ksize):
+            if ksize % 2 == 0:
+                ksize += 1
+            k = np.ones((ksize, ksize), np.uint8)
+            return cv2.dilate(mask, k, iterations=1)
+
         for idx in tqdm(range(total_frames), desc="Remove watermarks"):
             frame_info = frame_and_mask[idx]
             frame = frame_info["frame"]
             bbox = frame_info["bbox"]
             if bbox is not None:
-                x1, y1, x2, y2 = bbox
+                x1, y1, x2, y2 = _expand_bbox(bbox, width, height)
                 mask = np.zeros((height, width), dtype=np.uint8)
                 mask[y1:y2, x1:x2] = 255
+                # dilate minimally to cover edges; kernel proportional to bbox size
+                bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+                ksize = max(3, int(round(min(bw, bh) * 0.02)))
+                mask = _dilate_mask(mask, ksize)
                 cleaned_frame = self.cleaner.clean(frame, mask)
             else:
                 cleaned_frame = frame

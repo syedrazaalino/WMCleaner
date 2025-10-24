@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 from loguru import logger
 from ultralytics import YOLO
+import cv2
 
 from sorawm.configs import WATER_MARK_DETECT_YOLO_WEIGHTS
 from sorawm.utils.download_utils import download_detector_weights
@@ -13,7 +14,7 @@ from sorawm.utils.video_utils import VideoLoader
 
 
 class SoraWaterMarkDetector:
-    def __init__(self):
+    def __init__(self, conf_threshold: float = 0.05, image_size: int = 512):
         download_detector_weights()
         logger.debug(f"Begin to load yolo water mark detet model.")
         self.model = YOLO(WATER_MARK_DETECT_YOLO_WEIGHTS)
@@ -21,36 +22,61 @@ class SoraWaterMarkDetector:
         logger.debug(f"Yolo water mark detet model loaded.")
 
         self.model.eval()
+        self.conf_threshold = conf_threshold
+        self.image_size = image_size
+        self.template = None
+        template_path = Path("resources/watermark_template.png")
+        if template_path.exists():
+            self.template = cv2.imread(str(template_path), cv2.IMREAD_GRAYSCALE)
 
     def detect(self, input_image: np.array):
-        # Run YOLO inference
-        results = self.model(input_image, verbose=False)
-        # Extract predictions from the first (and only) result
+        h, w = input_image.shape[:2]
+        scale = self.image_size / max(h, w)
+        new_h, new_w = int(h * scale), int(w * scale)
+        resized = cv2.resize(input_image, (new_w, new_h))
+        results = self.model(resized, verbose=False, conf=self.conf_threshold, imgsz=self.image_size)
         result = results[0]
-
-        # Check if any detections were made
-        if len(result.boxes) == 0:
-            return {"detected": False, "bbox": None, "confidence": None, "center": None}
-
-        # Get the first detection (highest confidence)
-        box = result.boxes[0]
-
-        # Extract bounding box coordinates (xyxy format)
-        # Convert tensor to numpy, then to python float, finally to int
-        xyxy = box.xyxy[0].cpu().numpy()
-        x1, y1, x2, y2 = float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])
-        # Extract confidence score
-        confidence = float(box.conf[0].cpu().numpy())
-        # Calculate center point
-        center_x = (x1 + x2) / 2
-        center_y = (y1 + y2) / 2
-
-        return {
-            "detected": True,
-            "bbox": (int(x1), int(y1), int(x2), int(y2)),
-            "confidence": confidence,
-            "center": (int(center_x), int(center_y)),
-        }
+        if len(result.boxes) > 0:
+            box = result.boxes[0]
+            xyxy = box.xyxy[0].cpu().numpy()
+            confidence = float(box.conf[0].cpu().numpy())
+            x1, y1, x2, y2 = xyxy / scale
+            x1 = max(0, min(int(x1), w - 1))
+            y1 = max(0, min(int(y1), h - 1))
+            x2 = max(0, min(int(x2), w))
+            y2 = max(0, min(int(y2), h))
+            cx = (x1 + x2) / 2
+            cy = (y1 + y2) / 2
+            return {"detected": True, "bbox": (x1, y1, x2, y2), "confidence": confidence, "center": (int(cx), int(cy))}
+        if self.template is not None:
+            gray = cv2.cvtColor(input_image, cv2.COLOR_BGR2GRAY)
+            th, tw = self.template.shape[:2]
+            top_left = None
+            best_val = -1
+            regions = []
+            regions.append((0, 0, int(0.3 * w), int(0.3 * h)))
+            regions.append((int(0.7 * w), 0, w, int(0.3 * h)))
+            regions.append((0, int(0.7 * h), int(0.3 * w), h))
+            regions.append((int(0.7 * w), int(0.7 * h), w, h))
+            regions.append((0, int(0.4 * h), w, int(0.6 * h)))
+            for x0, y0, x1r, y1r in regions:
+                roi = gray[y0:y1r, x0:x1r]
+                if roi.shape[0] < th or roi.shape[1] < tw:
+                    continue
+                res = cv2.matchTemplate(roi, self.template, cv2.TM_CCOEFF_NORMED)
+                min_val, max_val, min_loc, max_loc = cv2.minMaxLoc(res)
+                if max_val > best_val:
+                    best_val = max_val
+                    top_left = (x0 + max_loc[0], y0 + max_loc[1])
+            if top_left is not None:
+                x1 = top_left[0]
+                y1 = top_left[1]
+                x2 = min(w, x1 + tw)
+                y2 = min(h, y1 + th)
+                cx = (x1 + x2) / 2
+                cy = (y1 + y2) / 2
+                return {"detected": True, "bbox": (int(x1), int(y1), int(x2), int(y2)), "confidence": float(best_val), "center": (int(cx), int(cy))}
+        return {"detected": False, "bbox": None, "confidence": None, "center": None}
 
 
 if __name__ == "__main__":
